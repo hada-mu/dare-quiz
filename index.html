@@ -65,6 +65,18 @@ input.pass{border:2px solid var(--line);border-radius:12px;padding:10px 14px;bac
 .review li b{display:block}
 .big{font-size:clamp(44px,9vw,72px);font-weight:800;line-height:1;color:var(--mint);font-variant-numeric:tabular-nums}
 @media(max-width:520px){.choices{grid-template-columns:minmax(0,1fr)}}
+.bubble.long{font-size:clamp(17px,2.6vw,21px)}.bubble.vlong{font-size:16px;font-weight:500}
+.ctx li.self{font-weight:800;color:var(--coral)}
+.timer{height:10px;background:var(--soft);border-radius:5px;overflow:hidden;margin:0 0 12px}
+.timer b{display:block;height:100%;background:var(--coral);transform-origin:left;animation:timer linear forwards}
+@keyframes timer{to{transform:scaleX(0)}}
+.ch .pk{display:block;font-size:12px;color:var(--sub);font-weight:500;line-height:1.3}
+.rank{list-style:none;padding:0;margin:0;width:100%;display:flex;flex-direction:column;gap:6px;text-align:left}
+.rank li{display:flex;justify-content:space-between;gap:10px;background:var(--soft);border-radius:12px;padding:8px 14px;font-weight:800}
+.rank li.mine{outline:3px solid var(--mint)}
+.rank li small{color:var(--sub);font-weight:500}
+.code{font-size:44px;font-weight:800;letter-spacing:.15em}
+.field{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
 </style>
 </head>
 <body>
@@ -72,10 +84,10 @@ input.pass{border:2px solid var(--line);border-radius:12px;padding:10px 14px;bac
 <main class="wrap" id="app" aria-live="polite"></main>
 <script>
 {
-// 中継（Cloudflare Worker）の場所。公開するときに入れる。ローカルの試験用サーバーでは空のまま
+// 中継（Cloudflare Worker）の場所。ローカルの試験用サーバーで開いたときは同じ場所を使う
 const API_URL = location.hostname === 'localhost' ? '' : 'https://dare-quiz.ayutomo0897.workers.dev';
 const API = new URLSearchParams(location.search).get('api') || API_URL;
-const N = 10, HINT_COST = 30;
+const N = 10, HINT_COST = 30, LIMIT = 20; // 問題数、ヒント1つで減る点、オンラインの制限時間（秒）
 
 const $ = id => document.getElementById(id);
 const app = $('app');
@@ -110,18 +122,46 @@ function confetti() {
     document.body.append(c); setTimeout(() => c.remove(), 3500);
   }
 }
+const shake = () => { app.classList.remove('shake'); void app.offsetWidth; app.classList.add('shake'); };
 
-let PEOPLE = [], MOCK = false, CAN_BLOCK = false;
-const st = { qs: [], i: 0, score: 0, ok: 0, streak: 0, hints: new Set(), log: [] };
-const me = () => store.get('dareguMe', null); // 自分のユーザーID（自分の発言は出さない）。null＝選ばない
+let MOCK = false, FB_CONFIG = null;
+
+// ---- 問題の表示（ひとり用・オンライン共通） ----
+function bubble(q, no) {
+  const cls = q.text.length > 300 ? ' vlong' : q.text.length > 100 ? ' long' : '';
+  return `<div class="bubble${cls}"><span class="q">Q${no}</span>${esc(q.text)}</div>`;
+}
+function hintInfo(q, show) {
+  const rows = [], line = c => `<li><span>${c.name ? esc(c.name) : '？？？'}：</span>${esc(c.text)}</li>`;
+  if (show.has('time')) rows.push(`<div><b>いつ：</b>${fmtDate(q.time)}</div>`);
+  if (show.has('ch')) rows.push(`<div><b>どこ：</b>#${esc(q.channel)}</div>`);
+  if (show.has('ctx')) rows.push(`<div><b>前後の会話：</b><ul class="ctx">${(q.ctx || []).map(line).join('')}<li class="self">（この発言）</li>${(q.after || []).map(line).join('')}</ul></div>`);
+  return rows.length ? `<div class="info">${rows.join('')}</div>` : '';
+}
+const ALL_HINTS = new Set(['time', 'ch', 'ctx']);
+function hintButtons(used, pts) {
+  return `<div class="hints">
+    <button class="ghost" data-h="time" ${used.has('time') ? 'disabled' : ''}>いつ？</button>
+    <button class="ghost" data-h="ch" ${used.has('ch') ? 'disabled' : ''}>どのチャンネル？</button>
+    <button class="ghost" data-h="ctx" ${used.has('ctx') ? 'disabled' : ''}>前後の会話</button>
+    <span class="sub" style="align-self:center">${pts}</span></div>`;
+}
+const choiceButtons = (q, picks = {}) => q.choices.map(p => `<button class="ch" data-id="${esc(p.id)}">${avatar(p)}<span>${esc(p.name)}${picks[p.id] ? `<span class="pk">${picks[p.id].map(esc).join('、')}</span>` : ''}</span></button>`).join('');
+function markChoices(q, mine) {
+  for (const b of app.querySelectorAll('#cs .ch')) {
+    b.disabled = true;
+    b.classList.add(b.dataset.id === q.answer ? 'ok' : b.dataset.id === mine ? 'ng' : 'dim');
+  }
+}
 
 // ---- 起動 ----
 async function boot() {
-  app.innerHTML = `<div class="panel center"><div class="msg">発言をさがしにいきます…</div></div>`;
+  app.innerHTML = `<div class="panel center"><div class="msg">つないでいます…</div></div>`;
   try {
-    const d = await api('/people');
-    PEOPLE = d.people; MOCK = d.mock; CAN_BLOCK = d.canBlock;
-    if (store.get('dareguMe', undefined) === undefined) pickMe(); else title();
+    const d = await api('/config');
+    MOCK = d.mock; FB_CONFIG = d.firebase || null;
+    const room = new URLSearchParams(location.search).get('room');
+    if (room) lobby(room); else title();
   } catch (e) {
     if (e.code === 'pass') return askPass(store.get('dareguPass', '') ? '合言葉がちがうみたい。' : '');
     app.innerHTML = `<div class="panel center"><div class="msg">つながらない</div><p class="sub">${esc(e.message)}</p><button class="go" id="re">もう一回</button></div>`;
@@ -134,105 +174,271 @@ function askPass(note) {
   $('pw').focus();
   $('pf').onsubmit = e => { e.preventDefault(); store.set('dareguPass', $('pw').value.trim()); boot(); };
 }
-function pickMe() {
-  $('stat').innerHTML = '';
-  app.innerHTML = `<div class="panel center"><div class="msg">あなたは誰？</div><p class="sub">自分の発言は問題に出なくなります。</p>
-    <div class="people">${PEOPLE.map(p => `<button class="ch" data-id="${esc(p.id)}">${avatar(p)}<span>${esc(p.name)}</span></button>`).join('')}</div>
-    <button class="ghost" id="none">選ばない</button></div>`;
-  app.querySelector('.people').onclick = e => { const b = e.target.closest('.ch'); if (!b) return; store.set('dareguMe', b.dataset.id); title(); };
-  $('none').onclick = () => { store.set('dareguMe', null); title(); };
-}
 function title() {
-  $('stat').innerHTML = '';
-  const mine = PEOPLE.find(p => p.id === me());
+  leaveRoom(); $('stat').innerHTML = '';
+  if (/[?&]room=/.test(location.search)) history.replaceState(null, '', location.pathname);
   app.innerHTML = `<div class="panel center">${MOCK ? '<span class="mock">偽データで動作中（テスト用）</span>' : ''}
     <div class="bubble" style="margin-bottom:30px"><span class="q">？</span>この発言、誰の？</div>
     <p>サーバーの過去の発言から${N}問。言った人を当てよう。<br><span class="sub">ヒントを使うと、その問題の点が${HINT_COST}点へる。</span></p>
-    <button class="go" id="start">はじめる</button>
-    <button class="ghost" id="who">${mine ? `あなた：${esc(mine.name)}（変える）` : '自分を選ぶ'}</button></div>`;
-  $('start').onclick = start; $('who').onclick = pickMe;
+    <div class="row" style="justify-content:center"><button class="go" id="solo">ひとりで遊ぶ</button><button class="go" id="multi" style="background:var(--coral)">みんなで遊ぶ（オンライン）</button></div></div>`;
+  $('solo').onclick = soloStart; $('multi').onclick = () => lobby();
 }
 
-// ---- クイズ ----
-async function start() {
+// ---- ひとり用 ----
+const so = { qs: [], i: 0, score: 0, ok: 0, streak: 0, hints: new Set(), log: [] };
+async function soloStart() {
   app.innerHTML = `<div class="panel center"><div class="msg">過去ログを掘り返しています…</div><p class="sub">数秒かかります</p></div>`;
   try {
-    const d = await api(`/quiz?n=${N}&me=${encodeURIComponent(me() || '')}`);
-    Object.assign(st, { qs: d.questions, i: 0, score: 0, ok: 0, streak: 0, log: [] });
-    question();
+    const d = await api(`/quiz?n=${N}`);
+    Object.assign(so, { qs: d.questions, i: 0, score: 0, ok: 0, streak: 0, log: [] });
+    soloQuestion();
   } catch (e) {
     app.innerHTML = `<div class="panel center"><div class="msg">うまく掘れなかった</div><p class="sub">${esc(e.message)}</p><div class="row"><button class="go" id="re">もう一回</button><button class="ghost" id="tt">もどる</button></div></div>`;
-    $('re').onclick = start; $('tt').onclick = title;
+    $('re').onclick = soloStart; $('tt').onclick = title;
   }
 }
-function renderStat() {
-  $('stat').innerHTML = `<span>${st.i + 1} / ${st.qs.length}問</span><span>${st.score}点</span>${st.streak >= 2 ? `<span style="color:var(--coral)">${st.streak}連続！</span>` : ''}`;
+function soloStat() {
+  $('stat').innerHTML = `<span>${so.i + 1} / ${so.qs.length}問</span><span>${so.score}点</span>${so.streak >= 2 ? `<span style="color:var(--coral)">${so.streak}連続！</span>` : ''}`;
 }
-function hintInfo(q, show) {
-  const rows = [];
-  if (show.has('time')) rows.push(`<div><b>いつ：</b>${fmtDate(q.time)}</div>`);
-  if (show.has('ch')) rows.push(`<div><b>どこ：</b>#${esc(q.channel)}</div>`);
-  if (show.has('ctx')) rows.push(`<div><b>直前の会話：</b>${q.ctx.length ? `<ul class="ctx">${q.ctx.map(c => `<li><span>${c.name ? esc(c.name) : '？？？'}：</span>${esc(c.text)}</li>`).join('')}</ul>` : 'なし'}</div>`);
-  return rows.length ? `<div class="info">${rows.join('')}</div>` : '';
-}
-function question() {
-  const q = st.qs[st.i]; st.hints = new Set(); renderStat();
-  const draw = (done) => {
-    const used = st.hints.size, pts = Math.max(10, 100 - used * HINT_COST);
-    app.innerHTML = `<div class="bubble"><span class="q">Q${st.i + 1}</span>${esc(q.text)}</div>
-      ${done ? '' : `<div class="hints">
-        <button class="ghost" data-h="time" ${st.hints.has('time') ? 'disabled' : ''}>いつ？</button>
-        <button class="ghost" data-h="ch" ${st.hints.has('ch') ? 'disabled' : ''}>どのチャンネル？</button>
-        <button class="ghost" data-h="ctx" ${st.hints.has('ctx') ? 'disabled' : ''}>直前の会話</button>
-        <span class="sub" style="align-self:center">この問題：${pts}点</span></div>`}
-      <div id="hi">${hintInfo(q, done ? new Set(['time', 'ch', 'ctx']) : st.hints)}</div>
-      <div class="choices" id="cs">${q.choices.map(p => `<button class="ch" data-id="${esc(p.id)}">${avatar(p)}<span>${esc(p.name)}</span></button>`).join('')}</div>
-      <div id="after"></div>`;
-    if (!done) {
-      app.querySelector('.hints').onclick = e => { const b = e.target.closest('[data-h]'); if (!b) return; st.hints.add(b.dataset.h); draw(false); };
-      $('cs').onclick = e => { const b = e.target.closest('.ch'); if (b) answer(q, b.dataset.id); };
-    }
+function soloQuestion() {
+  const q = so.qs[so.i]; so.hints = new Set(); soloStat();
+  const draw = () => {
+    app.innerHTML = `${bubble(q, so.i + 1)}${hintButtons(so.hints, `この問題：${Math.max(10, 100 - so.hints.size * HINT_COST)}点`)}
+      <div id="hi">${hintInfo(q, so.hints)}</div><div class="choices" id="cs">${choiceButtons(q)}</div><div id="after"></div>`;
+    app.querySelector('.hints').onclick = e => { const b = e.target.closest('[data-h]'); if (b) { so.hints.add(b.dataset.h); draw(); } };
+    $('cs').onclick = e => { const b = e.target.closest('.ch'); if (b) soloAnswer(q, b.dataset.id); };
   };
-  draw(false);
+  draw();
 }
-function answer(q, id) {
-  const right = id === q.answer, pts = right ? Math.max(10, 100 - st.hints.size * HINT_COST) : 0;
-  st.score += pts; if (right) { st.ok++; st.streak++; } else st.streak = 0;
+function soloAnswer(q, id) {
+  const right = id === q.answer, pts = right ? Math.max(10, 100 - so.hints.size * HINT_COST) : 0;
+  so.score += pts; if (right) { so.ok++; so.streak++; } else so.streak = 0;
   const who = q.choices.find(p => p.id === q.answer);
-  st.log.push({ text: q.text, who: who.name, right });
-  // 答え合わせ：ヒントを全部見せ、選択肢に色をつける
-  const keep = st.hints; st.hints = new Set(['time', 'ch', 'ctx']);
-  $('hi').innerHTML = hintInfo(q, st.hints); st.hints = keep;
-  app.querySelector('.hints')?.remove();
-  for (const b of app.querySelectorAll('.ch')) {
-    b.disabled = true;
-    b.classList.add(b.dataset.id === q.answer ? 'ok' : b.dataset.id === id ? 'ng' : 'dim');
-  }
-  const last = st.i === st.qs.length - 1;
+  so.log.push({ text: q.text, who: who.name, right });
+  $('hi').innerHTML = hintInfo(q, ALL_HINTS); app.querySelector('.hints')?.remove(); markChoices(q, id);
+  const last = so.i === so.qs.length - 1;
   $('after').innerHTML = `<div class="judge ${right ? 'ok' : 'ng'}">${right ? `正解！ ＋${pts}点` : `ざんねん… 正解は ${esc(who.name)}`}</div>
-    <div class="row" style="justify-content:space-between;margin:8px 0 24px">
-      ${CAN_BLOCK ? '<button class="ghost" id="bl" style="font-size:13px">この発言を今後出さない</button>' : '<span></span>'}
-      <button class="go" id="nx">${last ? '結果を見る' : '次の問題'}</button></div>`;
-  renderStat();
-  if (right) confetti(); else { app.classList.remove('shake'); void app.offsetWidth; app.classList.add('shake'); }
-  $('nx').onclick = () => { if (last) result(); else { st.i++; question(); window.scrollTo({ top: 0, behavior: 'smooth' }); } };
+    <div class="row" style="justify-content:flex-end;margin:8px 0 24px"><button class="go" id="nx">${last ? '結果を見る' : '次の問題'}</button></div>`;
+  soloStat();
+  if (right) confetti(); else shake();
+  $('nx').onclick = () => { if (last) soloResult(); else { so.i++; soloQuestion(); window.scrollTo({ top: 0, behavior: 'smooth' }); } };
   $('nx').focus({ preventScroll: true });
-  if ($('bl')) $('bl').onclick = async () => {
-    $('bl').disabled = true;
-    try { await api('/block', { id: q.id }); $('bl').textContent = 'もう出ません'; } catch (e) { $('bl').textContent = '失敗：' + e.message; }
-  };
   $('after').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
-function result() {
+function soloResult() {
   $('stat').innerHTML = '';
-  const max = st.qs.length * 100, r = st.ok / st.qs.length;
+  const max = so.qs.length * 100, r = so.ok / so.qs.length;
   const word = r === 1 ? '全問正解！ このサーバーの主' : r >= .7 ? 'かなり見てる。ちょっとこわい' : r >= .4 ? 'まあまあ。ログは読んでる方' : 'もしかして、ロム専？';
-  app.innerHTML = `<div class="panel center"><div class="sub">${st.ok} / ${st.qs.length}問 正解</div><div class="big">${st.score}<span style="font-size:.4em">/${max}点</span></div>
+  app.innerHTML = `<div class="panel center"><div class="sub">${so.ok} / ${so.qs.length}問 正解</div><div class="big">${so.score}<span style="font-size:.4em">/${max}点</span></div>
     <div class="msg">${esc(word)}</div>
-    <ul class="review">${st.log.map(l => `<li>${l.right ? '⭕' : '❌'} 「${esc(l.text)}」<b>— ${esc(l.who)}</b></li>`).join('')}</ul>
+    <ul class="review">${so.log.map(l => `<li>${l.right ? '⭕' : '❌'} 「${esc(l.text)}」<b>— ${esc(l.who)}</b></li>`).join('')}</ul>
     <div class="row" style="justify-content:center"><button class="go" id="ag">もう一回</button><button class="ghost" id="tt">タイトルへ</button></div></div>`;
   if (r >= .7) confetti();
-  $('ag').onclick = start; $('tt').onclick = title;
+  $('ag').onclick = soloStart; $('tt').onclick = title;
+}
+
+// ---- オンライン（Firebase。前作と同じプロジェクトの rooms に「dare-番号」で部屋を作る） ----
+// 部屋のデータ：host {uid,name}、players {uid: {name,at}}、status lobby/play/end、g（何試合目か）、qi（今の問題）、qsJson（問題）、
+//   answers {"g1q0": {uid: {c 選んだ人のID, t かかったミリ秒, h ヒントの数}}}、reveal {"g1q0": true}
+// 問題を取ってくる・答え合わせに進める・次の問題に進めるのは、部屋を作った人（host）だけ
+const ON = { db: null, uid: null, ref: null, unsub: null, timer: null, room: null, code: null, shown: '', qs: null, qsG: -1, revealing: {}, hostTimer: null, tick: null, hints: new Set(), t0: 0, myAns: null };
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const isHost = () => ON.room && ON.room.host.uid === ON.uid;
+const qKey = r => `g${r.g}q${r.qi}`;
+function loadScript(src) {
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('オンラインの部品を読み込めなかった')); document.head.append(s); });
+}
+async function fbInit() {
+  if (ON.uid) return;
+  if (!FB_CONFIG) throw new Error('オンライン対戦の設定がまだです');
+  if (typeof firebase === 'undefined') for (const m of ['app', 'auth', 'firestore']) await loadScript(`https://www.gstatic.com/firebasejs/10.12.2/firebase-${m}-compat.js`);
+  if (!firebase.apps.length) firebase.initializeApp(FB_CONFIG);
+  ON.db = firebase.firestore();
+  try { ON.db.settings({ experimentalAutoDetectLongPolling: true, merge: true }); } catch {}
+  await firebase.auth().setPersistence(firebase.auth.Auth.Persistence.SESSION); // タブごとに別の人として扱う
+  ON.uid = (await firebase.auth().signInAnonymously()).user.uid;
+}
+function lobby(code = '') {
+  leaveRoom(); $('stat').innerHTML = '';
+  app.innerHTML = `<div class="panel center"><div class="msg">みんなで遊ぶ</div>
+    <label class="field">名前<input class="pass" id="nm" maxlength="12" value="${esc(store.get('dareguName', ''))}" placeholder="名前" autocomplete="off"></label>
+    <div class="row" style="justify-content:center"><button class="go" id="mk">部屋を作る</button></div>
+    <p class="sub">または、部屋の番号を入れる</p>
+    <div class="row" style="justify-content:center"><input class="pass" id="cd" maxlength="4" value="${esc(code)}" placeholder="番号（4文字）" autocomplete="off" style="width:180px;text-transform:uppercase"><button class="go" id="jn">入る</button></div>
+    <p class="sub" id="lm"></p><button class="ghost" id="bk">もどる</button></div>`;
+  const name = () => { const n = $('nm').value.trim().slice(0, 12) || 'ななし'; store.set('dareguName', n); return n; };
+  const busy = (on, msg = '') => { for (const id of ['mk', 'jn']) $(id).disabled = on; $('lm').textContent = msg; };
+  $('bk').onclick = title;
+  $('mk').onclick = async () => { busy(true, '部屋を作っています…'); try { enterRoom(await createRoom(name())); } catch (e) { busy(false, e.message); } };
+  $('jn').onclick = async () => {
+    const c = $('cd').value.trim().toUpperCase(); if (c.length !== 4) return busy(false, '番号は4文字');
+    busy(true, '部屋に入っています…');
+    try { await joinRoom(c, name()); enterRoom(c); } catch (e) { busy(false, e.message); }
+  };
+}
+async function createRoom(name) {
+  await fbInit();
+  for (let i = 0; i < 6; i++) {
+    const code = Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
+    const ref = ON.db.collection('rooms').doc('dare-' + code);
+    const ok = await ON.db.runTransaction(async tx => {
+      if ((await tx.get(ref)).exists) return false;
+      tx.set(ref, { game: 'dare', host: { uid: ON.uid, name }, guest: null, players: { [ON.uid]: { name, at: Date.now() } },
+        status: 'lobby', g: 0, qi: 0, qsJson: '', answers: {}, reveal: {}, created: firebase.firestore.FieldValue.serverTimestamp() });
+      return true;
+    });
+    if (ok) return code;
+  }
+  throw new Error('部屋を作れなかった。もう一度試してね');
+}
+async function joinRoom(code, name) {
+  await fbInit();
+  const ref = ON.db.collection('rooms').doc('dare-' + code), sn = await ref.get();
+  if (!sn.exists) throw new Error('その番号の部屋はない');
+  await ref.update({ ['players.' + ON.uid]: { name, at: Date.now() } });
+}
+function enterRoom(code) {
+  leaveRoom();
+  Object.assign(ON, { code, ref: ON.db.collection('rooms').doc('dare-' + code), shown: '', room: null, revealing: {}, qs: null, qsG: -1 });
+  history.replaceState(null, '', location.pathname + '?room=' + code);
+  app.innerHTML = `<div class="panel center"><div class="msg">部屋に入っています…</div></div>`;
+  const handle = sn => { if (ON.code === code) onRoom(sn.exists ? sn.data() : null); };
+  ON.unsub = ON.ref.onSnapshot(handle, () => {});
+  // リアルタイム通知が届きにくい回線もあるので、ときどき自分でも取りに行く
+  ON.timer = setInterval(() => ON.ref.get({ source: 'server' }).then(handle).catch(() => {}), 3000);
+}
+function leaveRoom() {
+  if (ON.unsub) ON.unsub(); clearInterval(ON.timer); clearTimeout(ON.hostTimer); clearInterval(ON.tick);
+  Object.assign(ON, { unsub: null, timer: null, hostTimer: null, tick: null, ref: null, code: null, room: null, shown: '' });
+}
+async function exitRoom() {
+  const ref = ON.ref, uid = ON.uid;
+  title();
+  try { await ref.update({ ['players.' + uid]: firebase.firestore.FieldValue.delete() }); } catch {}
+}
+
+const playersOf = r => Object.entries(r.players || {}).map(([uid, p]) => ({ uid, ...p })).sort((a, b) => a.at - b.at);
+function questionsOf(r) {
+  if (ON.qsG !== r.g) { try { ON.qs = JSON.parse(r.qsJson || '[]'); } catch { ON.qs = []; } ON.qsG = r.g; }
+  return ON.qs;
+}
+const ptsOf = (a, q) => a && a.c === q.answer ? Math.max(10, 100 - (a.h || 0) * HINT_COST) + Math.round(50 * Math.max(0, 1 - (a.t || 0) / (LIMIT * 1000))) : 0;
+function totals(r, upto) { // upto 番目の問題まで（答え合わせ済みのもの）の合計点
+  const qs = questionsOf(r), sum = {};
+  for (const p of playersOf(r)) sum[p.uid] = 0;
+  for (let i = 0; i <= upto && i < qs.length; i++) {
+    const k = `g${r.g}q${i}`; if (!r.reveal?.[k]) continue;
+    for (const [uid, a] of Object.entries(r.answers?.[k] || {})) sum[uid] = (sum[uid] || 0) + ptsOf(a, qs[i]);
+  }
+  return sum;
+}
+function rankHTML(r, sum, gained) {
+  const names = Object.fromEntries(playersOf(r).map(p => [p.uid, p.name]));
+  const rows = Object.entries(sum).filter(([uid]) => names[uid]).sort((a, b) => b[1] - a[1]);
+  return `<ol class="rank">${rows.map(([uid, s], i) => `<li class="${uid === ON.uid ? 'mine' : ''}"><span>${['🥇', '🥈', '🥉'][i] || `${i + 1}位`} ${esc(names[uid])}${uid === ON.uid ? '（あなた）' : ''}</span><span>${gained && gained[uid] ? `<small>＋${gained[uid]}　</small>` : ''}${s}点</span></li>`).join('')}</ol>`;
+}
+
+function onRoom(r) {
+  if (!r) { app.innerHTML = `<div class="panel center"><div class="msg">部屋が見つからない</div><button class="go" id="tt">タイトルへ</button></div>`; $('tt').onclick = title; leaveRoom(); return; }
+  ON.room = r;
+  if (!r.players?.[ON.uid]) { // 部屋から外れていたら入り直す
+    ON.ref.update({ ['players.' + ON.uid]: { name: store.get('dareguName', 'ななし'), at: Date.now() } }).catch(() => {});
+  }
+  if (r.status === 'lobby') return showWaiting(r);
+  if (r.status === 'end') { const k = 'E' + r.g; if (ON.shown !== k) { ON.shown = k; showFinal(r); } return; }
+  // 出題中
+  const qs = questionsOf(r), q = qs[r.qi], key = qKey(r);
+  if (!q) return;
+  if (r.reveal?.[key]) { if (ON.shown !== 'R' + key) { ON.shown = 'R' + key; showReveal(r, q, key); } return; }
+  if (ON.shown !== 'Q' + key) { ON.shown = 'Q' + key; showQuestion(r, q, key); }
+  const ans = r.answers?.[key] || {}, n = playersOf(r).length, done = Object.keys(ans).filter(u => r.players[u]).length;
+  if ($('wt')) $('wt').textContent = `答えた人：${done} / ${n}`;
+  if (isHost() && done >= n) hostReveal(key);
+}
+function showWaiting(r) {
+  const key = 'L' + playersOf(r).map(p => p.uid + p.name).join();
+  if (ON.shown === key) return; ON.shown = key;
+  $('stat').innerHTML = '';
+  const link = location.origin + location.pathname + '?room=' + ON.code;
+  app.innerHTML = `<div class="panel center"><div class="msg">部屋の番号</div><div class="code">${esc(ON.code)}</div>
+    <p class="sub">この番号か、部屋のリンクを友だちに送ってね。</p>
+    <ol class="rank">${playersOf(r).map(p => `<li class="${p.uid === ON.uid ? 'mine' : ''}"><span>${esc(p.name)}${p.uid === r.host.uid ? '（部屋を作った人）' : ''}</span></li>`).join('')}</ol>
+    ${isHost() ? `<button class="go" id="st">スタート（${N}問）</button>` : '<p class="sub">部屋を作った人がスタートするのを待っています…</p>'}
+    <div class="row" style="justify-content:center"><button class="ghost" id="cp">部屋のリンクをコピー</button><button class="ghost" id="lv">部屋を出る</button></div><p class="sub" id="cpm"></p></div>`;
+  $('cp').onclick = async () => { try { await navigator.clipboard.writeText(link); $('cpm').textContent = 'コピーした（合言葉は入っていないので、初めての人には招待リンクも送ってね）'; } catch { $('cpm').textContent = link; } };
+  $('lv').onclick = exitRoom;
+  if ($('st')) $('st').onclick = hostStart;
+}
+async function hostStart() {
+  const b = $('st') || $('ag'); if (b) { b.disabled = true; b.textContent = '問題を掘り返しています…'; }
+  try {
+    const d = await api(`/quiz?n=${N}`);
+    await ON.ref.update({ status: 'play', g: (ON.room.g || 0) + 1, qi: 0, qsJson: JSON.stringify(d.questions), answers: {}, reveal: {} });
+  } catch (e) { if (b) { b.disabled = false; b.textContent = '失敗：' + e.message + '（もう一回）'; } }
+}
+function showQuestion(r, q, key) {
+  clearInterval(ON.tick); clearTimeout(ON.hostTimer);
+  ON.hints = new Set(); ON.t0 = Date.now(); ON.myAns = r.answers?.[key]?.[ON.uid] || null;
+  const qs = questionsOf(r);
+  $('stat').innerHTML = `<span>${r.qi + 1} / ${qs.length}問</span><span>${totals(r, r.qi)[ON.uid] || 0}点</span>`;
+  const draw = () => {
+    const answered = !!ON.myAns;
+    $('qb').innerHTML = `${bubble(q, r.qi + 1)}
+      ${answered ? '' : hintButtons(ON.hints, `正解で ${Math.max(10, 100 - ON.hints.size * HINT_COST)}点＋速さボーナス`)}
+      <div id="hi">${hintInfo(q, ON.hints)}</div><div class="choices" id="cs">${choiceButtons(q)}</div>
+      <div class="row" style="justify-content:space-between;margin:12px 0 24px"><span class="msg" id="left"></span><span class="sub" id="wt"></span></div>`;
+    if (answered) { for (const b of app.querySelectorAll('#cs .ch')) { b.disabled = true; if (b.dataset.id !== ON.myAns.c) b.classList.add('dim'); } $('left').textContent = '答えた！ みんなを待っています…'; return; }
+    app.querySelector('.hints').onclick = e => { const b = e.target.closest('[data-h]'); if (b) { ON.hints.add(b.dataset.h); draw(); } };
+    $('cs').onclick = async e => {
+      const b = e.target.closest('.ch'); if (!b || ON.myAns) return;
+      ON.myAns = { c: b.dataset.id, t: Date.now() - ON.t0, h: ON.hints.size };
+      draw();
+      try { await ON.ref.update({ [`answers.${key}.${ON.uid}`]: ON.myAns }); } catch (err) { $('left').textContent = '送れなかった：' + err.message; }
+    };
+  };
+  app.innerHTML = `<div class="timer"><b style="animation-duration:${LIMIT}s"></b></div><div id="qb"></div>`;
+  draw();
+  // 残り時間（各自の画面で数える）。部屋を作った人は、時間切れで答え合わせに進める
+  const left = () => Math.max(0, LIMIT - Math.floor((Date.now() - ON.t0) / 1000));
+  ON.tick = setInterval(() => {
+    if (!ON.myAns && $('left')) $('left').textContent = left() ? `のこり ${left()}秒` : '時間切れ！';
+    if (!left()) { clearInterval(ON.tick); if (!ON.myAns) for (const b of app.querySelectorAll('#cs .ch')) b.disabled = true; }
+  }, 250);
+  if (isHost()) ON.hostTimer = setTimeout(() => hostReveal(key), (LIMIT + 1.5) * 1000);
+  if (ON.room) onRoomCount(r, key);
+}
+function onRoomCount(r, key) { const ans = r.answers?.[key] || {}; if ($('wt')) $('wt').textContent = `答えた人：${Object.keys(ans).filter(u => r.players[u]).length} / ${playersOf(r).length}`; }
+async function hostReveal(key) {
+  if (ON.revealing[key] || ON.room?.reveal?.[key]) return; ON.revealing[key] = true;
+  try { await ON.ref.update({ ['reveal.' + key]: true }); } catch { ON.revealing[key] = false; }
+}
+function showReveal(r, q, key) {
+  clearInterval(ON.tick); clearTimeout(ON.hostTimer);
+  const ans = r.answers?.[key] || {}, names = Object.fromEntries(playersOf(r).map(p => [p.uid, p.name]));
+  const picks = {}; for (const [uid, a] of Object.entries(ans)) if (names[uid]) (picks[a.c] = picks[a.c] || []).push(names[uid]);
+  const gained = Object.fromEntries(Object.entries(ans).map(([uid, a]) => [uid, ptsOf(a, q)]));
+  const sum = totals(r, r.qi), qs = questionsOf(r), last = r.qi >= qs.length - 1;
+  const who = q.choices.find(p => p.id === q.answer), mine = ans[ON.uid];
+  $('stat').innerHTML = `<span>${r.qi + 1} / ${qs.length}問</span><span>${sum[ON.uid] || 0}点</span>`;
+  app.innerHTML = `${bubble(q, r.qi + 1)}<div class="info"><div><b>正解：</b>${esc(who.name)}</div></div>
+    <div id="hi">${hintInfo(q, ALL_HINTS)}</div><div class="choices" id="cs">${choiceButtons(q, picks)}</div>
+    <div class="judge ${mine && mine.c === q.answer ? 'ok' : 'ng'}">${!mine ? `時間切れ… 正解は ${esc(who.name)}` : mine.c === q.answer ? `正解！ ＋${gained[ON.uid]}点` : `ざんねん… 正解は ${esc(who.name)}`}</div>
+    ${rankHTML(r, sum, gained)}
+    <div class="row" style="justify-content:flex-end;margin:12px 0 24px">${isHost() ? `<button class="go" id="nx">${last ? '結果発表' : '次の問題'}</button>` : '<span class="sub">部屋を作った人が次に進めるのを待っています…</span>'}</div>`;
+  markChoices(q, mine?.c);
+  if (mine && mine.c === q.answer) confetti(); else shake();
+  if ($('nx')) $('nx').onclick = async () => { $('nx').disabled = true; try { await ON.ref.update(last ? { status: 'end' } : { qi: r.qi + 1 }); } catch { $('nx').disabled = false; } };
+}
+function showFinal(r) {
+  clearInterval(ON.tick); clearTimeout(ON.hostTimer);
+  $('stat').innerHTML = '';
+  const sum = totals(r, 999), top = Object.entries(sum).sort((a, b) => b[1] - a[1])[0];
+  app.innerHTML = `<div class="panel center"><div class="msg" style="font-size:28px">結果発表</div>${rankHTML(r, sum)}
+    ${isHost() ? '<button class="go" id="ag">もう一回（新しい問題）</button>' : '<p class="sub">部屋を作った人が「もう一回」を押すと、次の試合が始まります。</p>'}
+    <button class="ghost" id="lv">部屋を出る</button></div>`;
+  if (top && top[0] === ON.uid) confetti();
+  if ($('ag')) $('ag').onclick = hostStart;
+  $('lv').onclick = exitRoom;
 }
 
 boot();
