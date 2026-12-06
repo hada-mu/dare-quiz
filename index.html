@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>誰が言ったでしょう</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&display=swap" rel="stylesheet">
+<style>
+/* 吹き出しが主役。名前の札（選択肢）を下に並べる。紺の地にミントとサンゴ色 */
+:root{color-scheme:light dark;--bg:light-dark(#eef3f1,#141b26);--ink:light-dark(#18222e,#eef3f6);--sub:light-dark(#5b6873,#9fb0bd);--card:light-dark(#ffffff,#1e2836);--line:light-dark(#cfdad6,#33435a);--mint:#2bb39a;--coral:#ef6b57;--soft:light-dark(#e2ece8,#26344a)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "M PLUS Rounded 1c",system-ui,sans-serif;overflow-x:clip}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--mint);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.wrap{max-width:820px;margin:auto;padding:0 max(4vw,16px)}
+.top{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-top:16px;padding-bottom:8px}
+.top h1{margin:0;font-size:clamp(22px,4vw,30px);line-height:1.1;font-weight:800}
+.top h1 span{color:var(--mint)}
+.stat{font-weight:800;font-variant-numeric:tabular-nums;display:flex;gap:14px;font-size:15px}
+.go{background:var(--mint);color:#fff;border:0;border-radius:14px;padding:12px 24px;font-weight:800;font-size:17px;min-height:48px}
+.go:disabled{opacity:.4;cursor:default}
+.ghost{background:none;border:2px solid var(--line);border-radius:14px;padding:9px 14px;min-height:44px;font-weight:800}
+.ghost:disabled{opacity:.4;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.panel{background:var(--card);border:2px solid var(--line);border-radius:20px;padding:22px}
+.center{text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px}
+.msg{font-weight:800;font-size:20px}
+.sub{color:var(--sub);font-size:14px}
+.mock{background:var(--coral);color:#fff;border-radius:999px;padding:2px 10px;font-size:13px;font-weight:800}
+input.pass{border:2px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--card);font-size:18px;width:min(280px,100%)}
+/* 吹き出し */
+.bubble{position:relative;background:var(--card);border:3px solid var(--ink);border-radius:24px;padding:22px 24px;font-size:clamp(20px,3.6vw,28px);font-weight:800;line-height:1.5;margin:10px 0 26px;white-space:pre-wrap;overflow-wrap:anywhere;animation:pop .45s cubic-bezier(.2,1.4,.4,1) both}
+.bubble::after{content:"";position:absolute;left:40px;bottom:-22px;border:12px solid transparent;border-top:14px solid var(--ink)}
+.bubble .q{position:absolute;top:-16px;left:18px;background:var(--coral);color:#fff;font-size:14px;padding:2px 12px;border-radius:999px}
+@keyframes pop{from{opacity:0;transform:scale(.9)}}
+.hints{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.hints button{font-size:14px;min-height:38px;padding:6px 12px}
+.info{background:var(--soft);border-radius:14px;padding:10px 14px;font-size:15px;margin-bottom:12px;display:flex;flex-direction:column;gap:4px}
+.info b{color:var(--sub);font-weight:800}
+.ctx{margin:4px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
+.ctx li{font-size:14px}.ctx li span{font-weight:800}
+/* 選択肢 */
+.choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ch{display:flex;align-items:center;gap:12px;background:var(--card);border:3px solid var(--line);border-radius:18px;padding:10px 14px;min-height:72px;font-weight:800;font-size:18px;text-align:left;transition:transform .12s}
+.ch:hover:not(:disabled){transform:translateY(-2px);border-color:var(--mint)}
+.ch img{width:48px;height:48px;border-radius:50%;flex:none;background:var(--soft)}
+.ch:disabled{cursor:default}
+.ch.ok{border-color:var(--mint);background:color-mix(in srgb,var(--mint) 18%,var(--card));animation:good .5s}
+.ch.ng{border-color:var(--coral);opacity:.8}
+.ch.dim{opacity:.4}
+@keyframes good{40%{transform:scale(1.05)}}
+.judge{font-size:clamp(26px,5vw,38px);font-weight:800;margin:14px 0 6px;animation:pop .4s both}
+.judge.ok{color:var(--mint)}.judge.ng{color:var(--coral)}
+.shake{animation:shake .45s}
+@keyframes shake{20%{transform:translateX(-8px)}40%{transform:translateX(7px)}60%{transform:translateX(-5px)}80%{transform:translateX(3px)}}
+.confetti{position:fixed;top:-20px;width:9px;height:14px;z-index:9;pointer-events:none;animation:fall var(--d) linear forwards}
+@keyframes fall{to{transform:translate(var(--x),110vh) rotate(var(--r))}}
+.people{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;width:100%}
+.people .ch{min-height:60px;font-size:16px}.people .ch img{width:36px;height:36px}
+.review{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;text-align:left;width:100%}
+.review li{background:var(--soft);border-radius:12px;padding:8px 12px;font-size:14px}
+.review li b{display:block}
+.big{font-size:clamp(44px,9vw,72px);font-weight:800;line-height:1;color:var(--mint);font-variant-numeric:tabular-nums}
+@media(max-width:520px){.choices{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<header class="wrap top"><h1>誰が<span>言った</span>でしょう</h1><div class="stat" id="stat"></div></header>
+<main class="wrap" id="app" aria-live="polite"></main>
+<script>
+{
+// 中継（Cloudflare Worker）の場所。公開するときに入れる。ローカルの試験用サーバーでは空のまま
+const API_URL = location.hostname === 'localhost' ? '' : 'https://dare-quiz.ayutomo0897.workers.dev';
+const API = new URLSearchParams(location.search).get('api') || API_URL;
+const N = 10, HINT_COST = 30;
+
+const $ = id => document.getElementById(id);
+const app = $('app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+// 招待リンク（…/#合言葉）で開いたら、合言葉を保存してアドレス欄から消す
+if (location.hash.length > 1) {
+  store.set('dareguPass', decodeURIComponent(location.hash.slice(1)).trim());
+  history.replaceState(null, '', location.pathname + location.search);
+}
+async function api(path, body) {
+  const r = await fetch(API + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', 'x-pass': store.get('dareguPass', '') },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = null; try { data = await r.json(); } catch {}
+  if (!r.ok) { const e = new Error(data?.message || `通信エラー（${r.status}）`); e.code = data?.error || 'net'; throw e; }
+  return data;
+}
+const fmtDate = iso => { const d = new Date(iso); return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`; };
+const avatar = p => `<img src="${esc(p.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer">`;
+function confetti() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cols = ['#2bb39a', '#ef6b57', '#f2c14e', '#5bc0eb', '#fff'];
+  for (let i = 0; i < 40; i++) {
+    const c = document.createElement('i'); c.className = 'confetti';
+    c.style.cssText = `left:${Math.random() * 100}vw;background:${cols[i % cols.length]};--x:${(Math.random() - .5) * 160}px;--r:${Math.random() * 720}deg;--d:${1.6 + Math.random() * 1.4}s;animation-delay:${Math.random() * .3}s`;
+    document.body.append(c); setTimeout(() => c.remove(), 3500);
+  }
+}
+
+let PEOPLE = [], MOCK = false, CAN_BLOCK = false;
+const st = { qs: [], i: 0, score: 0, ok: 0, streak: 0, hints: new Set(), log: [] };
+const me = () => store.get('dareguMe', null); // 自分のユーザーID（自分の発言は出さない）。null＝選ばない
+
+// ---- 起動 ----
+async function boot() {
+  app.innerHTML = `<div class="panel center"><div class="msg">発言をさがしにいきます…</div></div>`;
+  try {
+    const d = await api('/people');
+    PEOPLE = d.people; MOCK = d.mock; CAN_BLOCK = d.canBlock;
+    if (store.get('dareguMe', undefined) === undefined) pickMe(); else title();
+  } catch (e) {
+    if (e.code === 'pass') return askPass(store.get('dareguPass', '') ? '合言葉がちがうみたい。' : '');
+    app.innerHTML = `<div class="panel center"><div class="msg">つながらない</div><p class="sub">${esc(e.message)}</p><button class="go" id="re">もう一回</button></div>`;
+    $('re').onclick = boot;
+  }
+}
+function askPass(note) {
+  app.innerHTML = `<form class="panel center" id="pf"><div class="msg">合言葉を入れてね</div>${note ? `<p class="sub">${esc(note)}</p>` : ''}
+    <input class="pass" id="pw" type="password" autocomplete="off" aria-label="合言葉"><button class="go">入る</button></form>`;
+  $('pw').focus();
+  $('pf').onsubmit = e => { e.preventDefault(); store.set('dareguPass', $('pw').value.trim()); boot(); };
+}
+function pickMe() {
+  $('stat').innerHTML = '';
+  app.innerHTML = `<div class="panel center"><div class="msg">あなたは誰？</div><p class="sub">自分の発言は問題に出なくなります。</p>
+    <div class="people">${PEOPLE.map(p => `<button class="ch" data-id="${esc(p.id)}">${avatar(p)}<span>${esc(p.name)}</span></button>`).join('')}</div>
+    <button class="ghost" id="none">選ばない</button></div>`;
+  app.querySelector('.people').onclick = e => { const b = e.target.closest('.ch'); if (!b) return; store.set('dareguMe', b.dataset.id); title(); };
+  $('none').onclick = () => { store.set('dareguMe', null); title(); };
+}
+function title() {
+  $('stat').innerHTML = '';
+  const mine = PEOPLE.find(p => p.id === me());
+  app.innerHTML = `<div class="panel center">${MOCK ? '<span class="mock">偽データで動作中（テスト用）</span>' : ''}
+    <div class="bubble" style="margin-bottom:30px"><span class="q">？</span>この発言、誰の？</div>
+    <p>サーバーの過去の発言から${N}問。言った人を当てよう。<br><span class="sub">ヒントを使うと、その問題の点が${HINT_COST}点へる。</span></p>
+    <button class="go" id="start">はじめる</button>
+    <button class="ghost" id="who">${mine ? `あなた：${esc(mine.name)}（変える）` : '自分を選ぶ'}</button></div>`;
+  $('start').onclick = start; $('who').onclick = pickMe;
+}
+
+// ---- クイズ ----
+async function start() {
+  app.innerHTML = `<div class="panel center"><div class="msg">過去ログを掘り返しています…</div><p class="sub">数秒かかります</p></div>`;
+  try {
+    const d = await api(`/quiz?n=${N}&me=${encodeURIComponent(me() || '')}`);
+    Object.assign(st, { qs: d.questions, i: 0, score: 0, ok: 0, streak: 0, log: [] });
+    question();
+  } catch (e) {
+    app.innerHTML = `<div class="panel center"><div class="msg">うまく掘れなかった</div><p class="sub">${esc(e.message)}</p><div class="row"><button class="go" id="re">もう一回</button><button class="ghost" id="tt">もどる</button></div></div>`;
+    $('re').onclick = start; $('tt').onclick = title;
+  }
+}
+function renderStat() {
+  $('stat').innerHTML = `<span>${st.i + 1} / ${st.qs.length}問</span><span>${st.score}点</span>${st.streak >= 2 ? `<span style="color:var(--coral)">${st.streak}連続！</span>` : ''}`;
+}
+function hintInfo(q, show) {
+  const rows = [];
+  if (show.has('time')) rows.push(`<div><b>いつ：</b>${fmtDate(q.time)}</div>`);
+  if (show.has('ch')) rows.push(`<div><b>どこ：</b>#${esc(q.channel)}</div>`);
+  if (show.has('ctx')) rows.push(`<div><b>直前の会話：</b>${q.ctx.length ? `<ul class="ctx">${q.ctx.map(c => `<li><span>${c.name ? esc(c.name) : '？？？'}：</span>${esc(c.text)}</li>`).join('')}</ul>` : 'なし'}</div>`);
+  return rows.length ? `<div class="info">${rows.join('')}</div>` : '';
+}
+function question() {
+  const q = st.qs[st.i]; st.hints = new Set(); renderStat();
+  const draw = (done) => {
+    const used = st.hints.size, pts = Math.max(10, 100 - used * HINT_COST);
+    app.innerHTML = `<div class="bubble"><span class="q">Q${st.i + 1}</span>${esc(q.text)}</div>
+      ${done ? '' : `<div class="hints">
+        <button class="ghost" data-h="time" ${st.hints.has('time') ? 'disabled' : ''}>いつ？</button>
+        <button class="ghost" data-h="ch" ${st.hints.has('ch') ? 'disabled' : ''}>どのチャンネル？</button>
+        <button class="ghost" data-h="ctx" ${st.hints.has('ctx') ? 'disabled' : ''}>直前の会話</button>
+        <span class="sub" style="align-self:center">この問題：${pts}点</span></div>`}
+      <div id="hi">${hintInfo(q, done ? new Set(['time', 'ch', 'ctx']) : st.hints)}</div>
+      <div class="choices" id="cs">${q.choices.map(p => `<button class="ch" data-id="${esc(p.id)}">${avatar(p)}<span>${esc(p.name)}</span></button>`).join('')}</div>
+      <div id="after"></div>`;
+    if (!done) {
+      app.querySelector('.hints').onclick = e => { const b = e.target.closest('[data-h]'); if (!b) return; st.hints.add(b.dataset.h); draw(false); };
+      $('cs').onclick = e => { const b = e.target.closest('.ch'); if (b) answer(q, b.dataset.id); };
+    }
+  };
+  draw(false);
+}
+function answer(q, id) {
+  const right = id === q.answer, pts = right ? Math.max(10, 100 - st.hints.size * HINT_COST) : 0;
+  st.score += pts; if (right) { st.ok++; st.streak++; } else st.streak = 0;
+  const who = q.choices.find(p => p.id === q.answer);
+  st.log.push({ text: q.text, who: who.name, right });
+  // 答え合わせ：ヒントを全部見せ、選択肢に色をつける
+  const keep = st.hints; st.hints = new Set(['time', 'ch', 'ctx']);
+  $('hi').innerHTML = hintInfo(q, st.hints); st.hints = keep;
+  app.querySelector('.hints')?.remove();
+  for (const b of app.querySelectorAll('.ch')) {
+    b.disabled = true;
+    b.classList.add(b.dataset.id === q.answer ? 'ok' : b.dataset.id === id ? 'ng' : 'dim');
+  }
+  const last = st.i === st.qs.length - 1;
+  $('after').innerHTML = `<div class="judge ${right ? 'ok' : 'ng'}">${right ? `正解！ ＋${pts}点` : `ざんねん… 正解は ${esc(who.name)}`}</div>
+    <div class="row" style="justify-content:space-between;margin:8px 0 24px">
+      ${CAN_BLOCK ? '<button class="ghost" id="bl" style="font-size:13px">この発言を今後出さない</button>' : '<span></span>'}
+      <button class="go" id="nx">${last ? '結果を見る' : '次の問題'}</button></div>`;
+  renderStat();
+  if (right) confetti(); else { app.classList.remove('shake'); void app.offsetWidth; app.classList.add('shake'); }
+  $('nx').onclick = () => { if (last) result(); else { st.i++; question(); window.scrollTo({ top: 0, behavior: 'smooth' }); } };
+  $('nx').focus({ preventScroll: true });
+  if ($('bl')) $('bl').onclick = async () => {
+    $('bl').disabled = true;
+    try { await api('/block', { id: q.id }); $('bl').textContent = 'もう出ません'; } catch (e) { $('bl').textContent = '失敗：' + e.message; }
+  };
+  $('after').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+function result() {
+  $('stat').innerHTML = '';
+  const max = st.qs.length * 100, r = st.ok / st.qs.length;
+  const word = r === 1 ? '全問正解！ このサーバーの主' : r >= .7 ? 'かなり見てる。ちょっとこわい' : r >= .4 ? 'まあまあ。ログは読んでる方' : 'もしかして、ロム専？';
+  app.innerHTML = `<div class="panel center"><div class="sub">${st.ok} / ${st.qs.length}問 正解</div><div class="big">${st.score}<span style="font-size:.4em">/${max}点</span></div>
+    <div class="msg">${esc(word)}</div>
+    <ul class="review">${st.log.map(l => `<li>${l.right ? '⭕' : '❌'} 「${esc(l.text)}」<b>— ${esc(l.who)}</b></li>`).join('')}</ul>
+    <div class="row" style="justify-content:center"><button class="go" id="ag">もう一回</button><button class="ghost" id="tt">タイトルへ</button></div></div>`;
+  if (r >= .7) confetti();
+  $('ag').onclick = start; $('tt').onclick = title;
+}
+
+boot();
+}
+</script>
+</body>
+</html>
